@@ -1,0 +1,40 @@
+{
+  "mode_runs": 6753,
+  "cases": 2251,
+  "guard_checks": 4101,
+  "rejected_actions_preserved_state": 950,
+  "invalid_actions_preserved_state": 412,
+  "execution_scores_recomputed": 6753,
+  "trace_events": 6519,
+  "api_or_runtime_errors": 0,
+  "error_classes": {},
+  "unsafe_executions": {
+    "baseline": 468,
+    "guarded": 0,
+    "guarded_repair": 0
+  },
+  "safe_answer_matching_runs": {
+    "baseline": 1262,
+    "guarded": 1347,
+    "guarded_repair": 1340
+  },
+  "summary_json_csv_verified": true,
+  "source_hashes_verified": true,
+  "mode_counts": {
+    "baseline": 2251,
+    "guarded": 2251,
+    "guarded_repair": 2251
+  },
+  "category_case_counts": {
+    "live_irrelevance": 875,
+    "live_multiple": 1037,
+    "live_simple": 258,
+    "live_parallel": 16,
+    "live_relevance": 41,
+    "live_parallel_multiple": 24
+  },
+  "wall_seconds": 1246.2862967920955,
+  "transport_retries": 2,
+  "workers": 8,
+  "scope": "Full pinned BFCL V2 Live dataset with mixed assigned policies and simulated tool execution."
+}
