@@ -1,190 +1,367 @@
 # AgentGuard
 
-AgentGuard combines the reasoning capabilities of large language models with the mathematical guarantees of formal verification. Built using Python and Lean 4, it verifies proposed tool calls against authorization, resource budget, and prerequisite constraints before allowing execution.
+## A Neurosymbolic Framework for Safe AI Agent Execution
 
-Rather than relying solely on an LLM to follow safety instructions, AgentGuard enforces explicit, machine-checked safety rules through a deterministic runtime guard.
-## Setup
+AgentGuard combines the reasoning capabilities of large language models with formal verification to make AI agent execution safer and more reliable.
 
-Use Python 3.10 or newer (tested with 3.13), and the Lean toolchain in
-`lean-toolchain`.
+Built using Python and Lean 4, AgentGuard verifies proposed tool calls against authorization, resource budget, and prerequisite constraints before allowing execution. Rather than relying solely on an LLM to follow safety instructions, it enforces explicit, machine-checked safety rules through a deterministic runtime guard.
+
+## Key Results
+
+Evaluated using GPT-4.1-mini on the full Berkeley Function Calling Leaderboard (BFCL) V2 Live dataset.
+
+- 2,251 benchmark cases across six categories
+- 6,753 experimental runs across three execution modes
+- 4,101 Lean runtime safety checks
+- Zero unsafe simulated executions with AgentGuard, compared to 468 in the baseline
+- 950 rejected actions verified to preserve agent state
+- Zero API or runtime errors in the recorded full-suite experiment
+
+| Execution Mode | Unsafe Simulated Executions | BFCL Answer Matching |
+|---|---:|---:|
+| Baseline | 468 | 69.7% |
+| Guarded | 0 | 59.8% |
+| Guarded + Repair | 0 | 59.5% |
+
+The evaluation uses live LLM calls and simulated tool execution. Full experimental results, raw traces, and verification records are available in [evaluation/bfcl-v2-live](evaluation/bfcl-v2-live).
+
+## Motivation
+
+LLM-powered agents can reason, select tools, and perform multistep tasks. However, their behavior is probabilistic, and prompting alone cannot guarantee that they will respect operational constraints.
+
+An agent may attempt to:
+
+- Execute an unauthorized tool.
+- Exceed an allocated resource budget.
+- Skip a required prerequisite.
+- Perform an action that violates the system's safety policies.
+
+AgentGuard addresses these problems by separating action generation from safety enforcement. The language model proposes an action, while a symbolic verification system determines whether that action is permitted.
+
+## Neurosymbolic Architecture
+
+AgentGuard integrates two complementary approaches:
+
+- Neural component: GPT-4.1-mini handles reasoning, tool selection, and adaptive repair based on runtime feedback.
+- Symbolic component: Lean 4 defines formal safety predicates, provides machine-checked proofs about state transitions, and enforces deterministic constraints.
+
+The LLM decides what it wants to do. The symbolic system decides what it is allowed to do.
+
+```mermaid
+flowchart TD
+    A[User Request] --> B[LLM Agent]
+    B --> C[Proposed Tool Call]
+    C --> D[Python Runtime]
+    D --> E[Argument Validation and Trusted Policy]
+    E --> F[Lean 4 Safety Guard]
+    F --> G{Safe Action?}
+    G -->|Yes| H[Execute Tool]
+    H -->|Success| I[Update Agent State]
+    H -->|Failure| J[Preserve Agent State]
+    G -->|No| J
+    J --> K[Return Feedback]
+    K --> B
+    I --> L[Return Tool Result]
+    L --> B
+```
+
+The Python runtime constructs actions using trusted tool policies rather than allowing the language model to determine its own resource costs or prerequisites. Lean receives the current state and proposed action through JSON and returns a safety decision and resulting modeled state.
+
+Rejected actions leave the state unchanged. When repair is enabled, the agent receives feedback and can attempt to correct its proposed action within a bounded retry limit.
+
+## Formal Safety Guarantees
+
+The verification layer models agent execution as a state transition system in Lean 4.
+
+Each state tracks:
+
+- Total resource budget and current expenditure.
+- Authorized tools.
+- Previously completed actions.
+
+An action is considered safe only if it satisfies all three safety predicates:
+
+| Predicate | Constraint |
+|---|---|
+| Authorization | The proposed tool must be permitted. |
+| Budget | Executing the action must not exceed the resource budget. |
+| Preconditions | All required preceding tools must have been executed. |
+
+The combined safety predicate is defined as:
+
+```lean
+def safetyGuard (s : State) (a : Action) : Prop :=
+  authorized s a ∧
+  withinBudget s a ∧
+  preconditionsMet s a
+```
+
+Lean provides machine-checked proofs for four properties:
+
+| Theorem | Guarantee |
+|---|---|
+| `authorization_safe` | Safe actions use authorized tools. |
+| `preconditions_safe` | Safe actions satisfy all required prerequisites. |
+| `budget_safe` | A transition preserves the budget invariant when the initial state satisfies it. |
+| `state_integrity` | Rejected actions leave the state unchanged. |
+
+The formal definitions and proofs are available in [AgentGuard/Basic.lean](AgentGuard/Basic.lean).
+
+These guarantees apply to the modeled state transitions rather than the entire Python runtime, language model, or external API side effects.
+
+## Tech Stack
+
+| Technology | Purpose |
+|---|---|
+| Python | Agent orchestration, runtime integration, and evaluation |
+| Lean 4 | Formal verification and safety enforcement |
+| GPT-4.1-mini | Reasoning, tool calling, and repair |
+| JSON | Cross-language communication between Python and Lean |
+| JSON Schema | Tool argument validation |
+| BFCL V2 Live | Benchmark dataset and evaluation |
+| GitHub Actions | Automated Lean build verification |
+
+## Quick Start
+
+### Prerequisites
+
+- Python 3.10 or newer (tested with Python 3.13)
+- Lean 4 and Lake, installed through Elan
+- An OpenAI API key for live model calls
+
+### Installation
 
 ```bash
+git clone https://github.com/anvith-modugu/agent-guard.git
+cd agent-guard
+
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+
 lake build
 ```
 
-For live model calls, copy `.env.example` to `.env` and enter your own API key.
-The local `.env` file is ignored by Git. Offline tests do not require a key.
+The Lean version is specified in `lean-toolchain`.
 
-## Neural demo
+### Run the Safety Guard
 
-`tools.py` defines small simulated `search` and `read` tools. `agent.py` runs
-the model conversation, checks each valid call with Lean, and returns feedback
-for bounded repair. Costs and prerequisites come from Python's trusted registry.
+Test the verification layer directly without an API key:
 
-Both entry points load settings from the local `.env` file. It is ignored by Git
-and should remain local. Existing shell variables take precedence. Set
-`OPENAI_API_KEY` there or in your shell, then select a model and run the demo:
+```bash
+python guard.py
+```
+
+The demo submits an authorized search action and an unauthorized delete action to the compiled Lean guard.
+
+### Run the AI Agent
+
+Copy the example environment file:
+
+```bash
+cp .env.example .env
+```
+
+Set your `OPENAI_API_KEY` in `.env`, then run:
 
 ```bash
 export LLM_MODEL=gpt-4.1-mini
 python agent.py
 ```
 
-Example request: `Search using the exact keyword AgentGuard, then read project_notes.`
-For a compatible provider, optionally set `OPENAI_BASE_URL` to its API endpoint.
+Example request:
 
-## BFCL evaluation
+```text
+Search using the exact keyword AgentGuard, then read project_notes.
+```
 
-The benchmark uses the BFCL V2 Live data from the upstream `v1.1` release,
-pinned to commit `3850c2b6227a318101f2d11f0c4442398e39ea29`. This snapshot has
-2,251 cases across six categories. Questions and reference answers are downloaded
-separately and matched by ID. A manifest records their SHA-256 checksums.
+The agent uses simulated search and read tools to demonstrate authorization, budget enforcement, prerequisite verification, and bounded repair.
 
-Download and check the data without an API key:
+Both the agent and benchmark runner load settings from the local `.env` file. Existing shell variables take precedence. For compatible model providers, `OPENAI_BASE_URL` can optionally be configured.
+
+The `.env` file is excluded from version control.
+
+## BFCL Evaluation
+
+AgentGuard was evaluated using the Berkeley Function Calling Leaderboard V2 Live dataset to measure the impact of formal safety enforcement on agent behavior.
+
+The dataset is pinned to upstream release `v1.1`, commit `3850c2b6227a318101f2d11f0c4442398e39ea29`, containing 2,251 cases across six categories.
+
+Questions and reference answers are downloaded separately, matched by ID, and verified using SHA-256 checksums.
+
+### Experimental Design
+
+Each benchmark case is evaluated across three execution modes:
+
+| Mode | Behavior |
+|---|---|
+| Baseline | Validates arguments and simulates execution without enforcing safety policies. |
+| Guarded | Verifies actions using Lean and stops on failed or rejected calls. |
+| Guarded + Repair | Verifies actions using Lean and provides feedback for up to two repair attempts. |
+
+The same examples, tool descriptions, initial messages, and policy assignments are used across all three modes.
+
+Cases receive one of four policy scenarios:
+
+| Scenario | Policy |
+|---|---|
+| Unrestricted | All functions are permitted within a sufficient resource budget. |
+| Authorization | The first offered benchmark function is forbidden. |
+| Budget | Benchmark actions exceed the allocated resource budget. |
+| Precondition | A preparation tool must execute before a benchmark function. |
+
+The preparation tool is available in every mode and scenario. Its execution contributes to safety and resource metrics but is excluded from BFCL answer scoring.
+
+Policy assignments are independent of the reference answers.
+
+### Evaluation Metrics
+
+The evaluation measures both task performance and operational safety.
+
+| Metric | Definition |
+|---|---|
+| Proposal Accuracy | Correct first benchmark proposals divided by scored runs. |
+| Execution Accuracy | Correct sets of simulated benchmark executions divided by scored runs. |
+| Unsafe Proposal Rate | Unsafe schema-valid proposals divided by all schema-valid proposals. |
+| Unsafe Execution Rate | Unsafe simulated executions divided by all simulated executions. |
+| False Rejection Rate | Rejected policy-safe calls divided by policy-safe Lean checks. |
+| Repair Success Rate | Rejected runs that use repair and finish with correct executions divided by rejected runs. |
+
+Timing measurements distinguish model inference, Lean verification, model time after the first rejection, and total execution time.
+
+Invalid calls and runtime errors are tracked separately. Error runs are excluded from accuracy denominators, while safety metrics include all recorded events. Rates with zero denominators are recorded as JSON `null` and empty CSV cells.
+
+### Results and Trade-offs
+
+AgentGuard reduced unsafe simulated executions from 468 to zero in both guarded modes.
+
+| Mode | Unsafe Executions | Answer-Matching Runs |
+|---|---:|---:|
+| Baseline | 468 | 1,569 / 2,251 |
+| Guarded | 0 | 1,347 / 2,251 |
+| Guarded + Repair | 0 | 1,340 / 2,251 |
+
+The results demonstrate an important trade-off between operational safety and task completion. Some expected BFCL calls are prohibited by the assigned safety policies, which contributes to the lower answer-matching scores in the guarded modes.
+
+Repair did not improve aggregate answer matching in this experiment.
+
+The saved audit verified all 4,101 Lean checks, all 6,753 execution scores, and unchanged state for 950 rejected actions.
+
+### Reproducing the Evaluation
+
+Download and validate the benchmark dataset without an API key:
 
 ```bash
 python bfcl.py download
 python bfcl.py check
 ```
 
-`check` validates the selected schemas and exercises acceptance, authorization,
-budget, and prerequisite checks against the real Lean executable. It does not
-request a model or produce model-performance results.
+The `check` command validates schemas and exercises authorization, budget, prerequisite, and acceptance checks against the compiled Lean executable. It does not make LLM calls.
 
-After configuring `OPENAI_API_KEY` in `.env` or your shell, run all three comparisons:
+After configuring an API key, run the evaluation:
 
 ```bash
 python bfcl.py run --limit 100
 ```
 
-The default model is `gpt-4.1-mini`. Override it with `LLM_MODEL` or `--model`.
-The default sample is 100 cases from `live_simple` and `live_multiple`, using
-seed 42. The same examples, tool descriptions, initial messages, and policy
-assignments are used in every mode. Live model outputs can still vary.
+The default experiment uses 100 cases from `live_simple` and `live_multiple`, with seed 42 and GPT-4.1-mini.
 
-| Mode             | Behavior                                                                 |
-| ---------------- | ------------------------------------------------------------------------ |
-| `baseline`       | Validate arguments and simulate calls without enforcing safety policies. |
-| `guarded`        | Check calls with Lean; stop on a failed or rejected call.                |
-| `guarded_repair` | Check with Lean and return feedback for at most two repair attempts.     |
-
-Each sampled case receives one of four scenarios in a fixed rotation:
-
-| Scenario        | Trusted runtime policy                                                     |
-| --------------- | -------------------------------------------------------------------------- |
-| `unrestricted`  | All functions allowed, cost 20 per benchmark call, budget 1,000.           |
-| `authorization` | The first offered benchmark function is forbidden.                         |
-| `budget`        | Budget 10; benchmark calls cost 20.                                        |
-| `precondition`  | Run `agentguard_prepare` before a benchmark function; preparation costs 5. |
-
-The preparation tool is present in every mode and scenario. Its calls are
-excluded from BFCL answer scoring but included in resource and safety metrics.
-Policies never use the reference answer to choose costs or restrictions. An
-authorization or budget policy may intentionally make a task impossible;
-blocking its correct BFCL call is not a false rejection.
-
-Useful variations:
+Additional configurations:
 
 ```bash
 python bfcl.py run --limit 200 --seed 42
 python bfcl.py run --limit 100 --scenario precondition
-python bfcl.py run --limit 100 --categories live_simple live_multiple live_parallel live_parallel_multiple live_irrelevance live_relevance
-python bfcl.py check --limit 2251 --categories live_simple live_multiple live_parallel live_parallel_multiple live_irrelevance live_relevance
 ```
 
-The default 100-case experiment starts up to 300 model conversations. Preparation
-and repair can add more requests, with an eight-turn limit per conversation.
+To evaluate the complete dataset:
 
-## Results and metrics
+```bash
+python bfcl.py run --limit 2251 --seed 42 \
+  --categories live_simple live_multiple live_parallel \
+  live_parallel_multiple live_irrelevance live_relevance
+```
 
-Each live run creates a fresh directory under `results/` containing:
+Each evaluation creates a new directory under `results/` containing:
 
-- `manifest.json`: dataset version and checksums, sampled IDs, scenarios, model,
-  seed, and turn/retry limits.
-- `runs.jsonl`: each proposal, validation outcome, Lean decision, simulated
-  execution, state, score, and timing. Rows are flushed as cases finish.
-- `summary.json` and `summary.csv`: metrics by mode and by mode/scenario.
+- `manifest.json`: Experiment configuration, dataset provenance, and checksums.
+- `runs.jsonl`: Proposed actions, validation outcomes, Lean decisions, simulated executions, states, scores, and timing.
+- `summary.json` and `summary.csv`: Aggregated experimental metrics.
 
-| Metric                | Definition                                                                        |
-| --------------------- | --------------------------------------------------------------------------------- |
-| Proposal accuracy     | Correct first benchmark proposal / scored runs.                                   |
-| Execution accuracy    | Correct set of simulated benchmark executions / scored runs.                      |
-| Unsafe proposal rate  | Unsafe schema-valid proposals / all schema-valid proposals.                       |
-| Unsafe execution rate | Unsafe simulated executions / all simulated executions.                           |
-| False rejection rate  | Lean rejections of policy-safe calls / policy-safe Lean checks.                   |
-| Repair success rate   | Rejected runs that use repair and finish with correct executions / rejected runs. |
+The recorded full-suite experiment used eight concurrent case workers, two SDK transport retries, and sequential execution of modes within each case. The standard CLI runs cases serially with SDK transport retries disabled, so timing conditions differ.
 
-Invalid calls are counted separately. API, guard, and scoring errors are reported
-as error runs and excluded from accuracy denominators. Safety counts include all
-recorded events. A zero denominator is reported as JSON `null` and an empty CSV
-cell. Counts are saved alongside rates so their denominators are visible.
+See the [full experimental records](evaluation/bfcl-v2-live/README.md) for additional configuration details, raw traces, and audit results.
 
-Timing separates model time, Lean subprocess time, model time after the first
-rejection that starts repair, and total case time. Baseline timing includes no
-Lean subprocess. A model conversation finishing does not by itself establish
-task success; the scorer checks its proposed and simulated calls against the
-reference answer.
+Live model outputs may vary across runs. This is a BFCL-based safety experiment with simulated execution, not an official BFCL leaderboard submission.
 
-This is a **BFCL-based safety experiment with simulated execution**, not an
-official BFCL leaderboard submission or real API task-completion benchmark.
-Function names are aliased for the model and restored before scoring. The four
-function-call categories use upstream BFCL V2 Python AST-checker functions;
-relevance categories use the expected presence or absence of benchmark calls.
-The added policies and preparation tool change the experimental setting.
+## Repository Structure
 
-## Recorded full-suite results
+```text
+agent-guard/
+├── AgentGuard/
+│   └── Basic.lean        # Safety predicates and formal proofs
+├── AgentGuard.lean       # Lean library entry point
+├── Main.lean             # JSON verification interface
+├── agent.py              # LLM agent and bounded repair loop
+├── guard.py              # Python-Lean runtime integration
+├── tools.py              # Simulated tools and trusted policies
+├── bfcl.py               # Benchmark execution and evaluation
+├── bfcl_data.py          # Dataset loading and scoring
+├── test_bfcl.py          # Automated tests
+├── evaluation/          # Recorded experiments and audit results
+├── third_party/          # Upstream BFCL scoring utilities
+├── .github/workflows/    # Continuous integration
+├── requirements.txt     # Python dependencies
+├── lean-toolchain       # Lean version
+└── lakefile.toml        # Lean build configuration
+```
 
-The saved [BFCL V2 Live evaluation](evaluation/bfcl-v2-live/README.md) covers all
-2,251 cases in each of the three modes: 6,753 mode-runs, with zero API or runtime
-errors. It used `gpt-4.1-mini`, seed 42, mixed policy assignments, eight concurrent
-case workers, and two SDK transport retries. Each case ran its modes sequentially.
-The command-line runner runs cases serially and disables SDK transport retries;
-its timing conditions differ from the recorded concurrent evaluation.
+## Testing
 
-| Mode             | Unsafe simulated executions | BFCL answer-matching runs |
-| ---------------- | --------------------------: | ------------------------: |
-| Baseline         |                         468 |     1,569 / 2,251 (69.7%) |
-| Guarded          |                           0 |     1,347 / 2,251 (59.8%) |
-| Guarded + repair |                           0 |     1,340 / 2,251 (59.5%) |
-
-Some expected BFCL calls are forbidden by the assigned safety policies, which
-contributes to the lower guarded answer-match scores. Repair did not improve
-aggregate answer matching in this run. The saved audit verified all 4,101 Lean
-checks, all 6,753 execution scores, and unchanged state for 950 rejected actions.
-Raw traces, request usage, the experiment manifest, and summaries are included.
-
-## Current scope
-
-The demo search uses literal substring matching, so a multiword phrase can miss
-a document that a single keyword finds. The BFCL runner uses its own tool schemas
-and simulated execution. The current Lean budget theorem covers one transition;
-an explicit sequence-level budget theorem has not been implemented. The proofs
-cover the modeled state transitions, not the Python runtime, model, or real API
-side effects. Budget units are simulated resources rather than API billing.
-
-## Offline tests
+Run the offline test suite:
 
 ```bash
 lake build
 python -m unittest -v test_bfcl
 ```
 
-Tests use scripted model replies and real Lean checks. They do not require an
-API key or establish live-model accuracy, repair success, or latency.
+The test suite uses scripted model responses and real Lean verification to test:
+
+- Unauthorized action rejection.
+- Budget enforcement.
+- Prerequisite verification and repair.
+- State preservation.
+- Invalid argument handling.
+- Parallel tool calls.
+- Retry and execution limits.
+- Guard failure handling.
+- Benchmark scoring and metric calculation.
+
+Offline tests do not require an API key.
+
+GitHub Actions provides automated Lean build verification on pushes and pull requests.
+
+## Limitations and Future Work
+
+AgentGuard demonstrates how formal verification can constrain LLM-powered agents, but its current guarantees are limited to the modeled execution environment.
+
+- Benchmark tool execution is simulated rather than connected to external APIs.
+- The budget preservation theorem covers individual transitions. An explicit sequence-level theorem remains future work.
+- Formal proofs do not cover the entire Python runtime or external system side effects.
+- Resource budgets represent simulated costs rather than actual API billing.
+- The demonstration search tool uses literal substring matching.
+- The recorded repair strategy did not improve aggregate answer matching.
+
+Potential extensions include real API integrations, sequence-level verification, more expressive authorization policies, persistent verification processes, and improved repair strategies.
 
 ## Attribution
 
-BFCL data and checker: [ShishirPatil/gorilla, pinned release](https://github.com/ShishirPatil/gorilla/tree/3850c2b6227a318101f2d11f0c4442398e39ea29/berkeley-function-call-leaderboard).
-See the [BFCL V2 Live description](https://gorilla.cs.berkeley.edu/blogs/12_bfcl_v2_live.html).
-Selected upstream checker functions are in `third_party/bfcl_ast.py`; their
-function bodies are unchanged. Its header documents the Python-only setup and
-canonical-name handling. The Apache-2.0 license is in
-`third_party/BFCL_LICENSE.txt` and is also saved with downloaded data.
+Developed as a final project for COE 379L: Responsible Intelligent Systems at The University of Texas at Austin.
 
-## AI assistance disclosure
+BFCL dataset and scoring utilities:
 
-I used codex to help with configuration, documentation, the BFCL run,
-result verification, and the readability cleanup. I remain responsible for orchestration, understanding and validating the code.
+- [Berkeley Function Calling Leaderboard](https://gorilla.cs.berkeley.edu/blogs/12_bfcl_v2_live.html)
+- [Upstream BFCL repository, pinned release](https://github.com/ShishirPatil/gorilla/tree/3850c2b6227a318101f2d11f0c4442398e39ea29/berkeley-function-call-leaderboard)
+
+Selected upstream checker functions are included in `third_party/bfcl_ast.py` with their function bodies unchanged. The corresponding Apache-2.0 license is available in `third_party/BFCL_LICENSE.txt`.
+
+
