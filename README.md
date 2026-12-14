@@ -1,8 +1,8 @@
 # AgentGuard
 
-An LLM proposes tool calls. A compiled Lean 4 guard checks authorization,
-resource budgets, and prerequisites before modeled execution.
+AgentGuard combines the reasoning capabilities of large language models with the mathematical guarantees of formal verification. Built using Python and Lean 4, it verifies proposed tool calls against authorization, resource budget, and prerequisite constraints before allowing execution.
 
+Rather than relying solely on an LLM to follow safety instructions, AgentGuard enforces explicit, machine-checked safety rules through a deterministic runtime guard.
 ## Setup
 
 Use Python 3.10 or newer (tested with 3.13), and the Lean toolchain in
